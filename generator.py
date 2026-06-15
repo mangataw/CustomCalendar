@@ -1,5 +1,7 @@
 import os
 import datetime
+import hashlib
+import re
 import yaml
 from icalendar import Calendar, Event
 import chinese_calendar as calendar
@@ -18,6 +20,14 @@ HOLIDAY_CN = {
     "Anti-Fascist 70th Day": "抗战胜利纪念日"
 }
 
+def safe_identifier(value):
+    identifier = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(value).strip().lower())
+    identifier = identifier.strip("_")
+    if identifier:
+        return identifier
+    digest = hashlib.sha1(str(value).encode("utf-8")).hexdigest()[:10]
+    return f"id_{digest}"
+
 def load_config():
     config_path = os.path.join(os.path.dirname(__file__), "config.yaml")
     if not os.path.exists(config_path):
@@ -32,11 +42,12 @@ def init_calendar(name):
     cal = Calendar()
     cal.add('prodid', '-//Kaze//Calendar Generator//CN')
     cal.add('version', '2.0')
+    cal.add('calscale', 'GREGORIAN')
     cal.add('x-wr-calname', name)
     cal.add('x-wr-timezone', 'Asia/Shanghai')
     return cal
 
-def create_event(summary, date_obj, event_type):
+def create_event(summary, date_obj, event_type, updated_at):
     event = Event()
     event.add('summary', summary)
     event.add('dtstart', date_obj)
@@ -45,6 +56,9 @@ def create_event(summary, date_obj, event_type):
     # 稳定唯一的 UID，避免在客户端导入/同步时产生重复事件
     uid = f"{date_obj.strftime('%Y%m%d')}-{event_type}@kaze.calendar.github"
     event.add('uid', uid)
+    event.add('dtstamp', updated_at)
+    event.add('last-modified', updated_at)
+    event.add('sequence', 0)
     
     # 标记为透明（FREE），不占用用户日历的 busy 忙碌状态
     event.add('transp', 'TRANSPARENT')
@@ -113,6 +127,7 @@ def main():
     range_cfg = config.get("calendar_range", {})
     years_backward = range_cfg.get("years_backward", 1)
     years_forward = range_cfg.get("years_forward", 2)
+    generated_at = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     
     current_year = datetime.date.today().year
     start_year = current_year - years_backward
@@ -132,11 +147,13 @@ def main():
         "workdays": init_calendar("调休上班"),
         "lunar_date": init_calendar("农历日期"),
         "lunar_ganzhi": init_calendar("天干地支"),
+        "lunar_date_ganzhi": init_calendar("农历日期+天干地支"),
         "lunar_jieqi": init_calendar("二十四节气"),
         "lunar_xingxiu": init_calendar("二十八星宿"),
         "lunar_yiji": init_calendar("宜忌吉凶"),
         "lunar_caiwei": init_calendar("财位"),
         "moon_phases": init_calendar("月相"),
+        "xingxiu_moon_phases": init_calendar("星宿+月相"),
         "anniversaries": init_calendar("纪念日"),
         "all_in_one": init_calendar("汇总日历")
     }
@@ -166,13 +183,13 @@ def main():
             if on_h:
                 # 属于节假日放假
                 title = f"{cn_holiday_name} (第{day_index}天/共{total_days}天)" if total_days > 1 else cn_holiday_name
-                ev = create_event(title, d, "holiday")
+                ev = create_event(title, d, "holiday", generated_at)
                 calendars["holidays"].add_component(ev)
                 calendars["all_in_one"].add_component(ev)
             elif is_wk:
                 # 属于调休上班
                 title = f"{cn_holiday_name}调休 (第{day_index}天/共{total_days}天)" if total_days > 1 else f"{cn_holiday_name}调休"
-                ev = create_event(title, d, "workday")
+                ev = create_event(title, d, "workday", generated_at)
                 calendars["workdays"].add_component(ev)
                 calendars["all_in_one"].add_component(ev)
                 
@@ -181,26 +198,30 @@ def main():
         
         # 2. 农历日期 (例如: 四月廿五)
         lunar_date_str = f"{lunar.getMonthInChinese()}月{lunar.getDayInChinese()}"
-        ev = create_event(lunar_date_str, d, "lunar_date")
+        ev = create_event(lunar_date_str, d, "lunar_date", generated_at)
         calendars["lunar_date"].add_component(ev)
         calendars["all_in_one"].add_component(ev)
         
         # 3. 天干地支 (例如: 丙午马年 甲午月 乙卯日)
         ganzhi_str = f"{lunar.getYearInGanZhi()}{lunar.getYearShengXiao()}年 {lunar.getMonthInGanZhi()}月 {lunar.getDayInGanZhi()}日"
-        ev = create_event(ganzhi_str, d, "lunar_ganzhi")
+        ev = create_event(ganzhi_str, d, "lunar_ganzhi", generated_at)
         calendars["lunar_ganzhi"].add_component(ev)
         calendars["all_in_one"].add_component(ev)
+
+        lunar_date_ganzhi_str = f"{lunar_date_str} / {ganzhi_str}"
+        ev = create_event(lunar_date_ganzhi_str, d, "lunar_date_ganzhi", generated_at)
+        calendars["lunar_date_ganzhi"].add_component(ev)
         
         # 4. 二十四节气 (交节气当天显示)
         jieqi = lunar.getJieQi()
         if jieqi:
-            ev = create_event(jieqi, d, "lunar_jieqi")
+            ev = create_event(jieqi, d, "lunar_jieqi", generated_at)
             calendars["lunar_jieqi"].add_component(ev)
             calendars["all_in_one"].add_component(ev)
             
         # 5. 二十八星宿 (例如: 北方玄武.壁水獝)
         xingxiu_str = f"{lunar.getGong()}方{lunar.getShou()}.{lunar.getXiu()}{lunar.getZheng()}{lunar.getAnimal()}"
-        ev = create_event(xingxiu_str, d, "lunar_xingxiu")
+        ev = create_event(xingxiu_str, d, "lunar_xingxiu", generated_at)
         calendars["lunar_xingxiu"].add_component(ev)
         calendars["all_in_one"].add_component(ev)
         
@@ -208,28 +229,33 @@ def main():
         yi_list = lunar.getDayYi()
         ji_list = lunar.getDayJi()
         yiji_str = f"宜: {' '.join(yi_list)} / 忌: {' '.join(ji_list)}"
-        ev = create_event(yiji_str, d, "lunar_yiji")
+        ev = create_event(yiji_str, d, "lunar_yiji", generated_at)
         calendars["lunar_yiji"].add_component(ev)
         calendars["all_in_one"].add_component(ev)
         
         # 7. 财位
         caiwei_str = f"财位: {lunar.getDayPositionCaiDesc()}"
-        ev = create_event(caiwei_str, d, "lunar_caiwei")
+        ev = create_event(caiwei_str, d, "lunar_caiwei", generated_at)
         calendars["lunar_caiwei"].add_component(ev)
         calendars["all_in_one"].add_component(ev)
         
         # 8. 月相
         emoji, name = get_moon_phase_str(d)
         moon_str = f"{emoji} {name}"
-        ev = create_event(moon_str, d, "moon_phase")
+        ev = create_event(moon_str, d, "moon_phase", generated_at)
         calendars["moon_phases"].add_component(ev)
         calendars["all_in_one"].add_component(ev)
+
+        xingxiu_moon_str = f"{xingxiu_str} {moon_str}"
+        ev = create_event(xingxiu_moon_str, d, "xingxiu_moon_phase", generated_at)
+        calendars["xingxiu_moon_phases"].add_component(ev)
         
         # 9. 纪念日
         anniversaries = config.get("anniversaries", [])
         for anniv in anniversaries:
             anniv_date = anniv.get("date", "")
             anniv_title = anniv.get("title", "")
+            anniv_id = safe_identifier(anniv.get("id", anniv_title))
             start_yr = anniv.get("start_year")
             
             # format date as MM-DD
@@ -244,7 +270,7 @@ def main():
                     title = f"🎂 {anniv_title}"
                 
                 # 独立类型命名为 anniversary_ID 来避免 UID 碰撞
-                ev_anniv = create_event(title, d, f"anniv_{anniv_title}")
+                ev_anniv = create_event(title, d, f"anniv_{anniv_id}", generated_at)
                 calendars["anniversaries"].add_component(ev_anniv)
                 calendars["all_in_one"].add_component(ev_anniv)
                 
